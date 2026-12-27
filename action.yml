@@ -1,0 +1,16 @@
+name: BreakBoot scan
+description: Find Spring security, validation and transaction rules that your tests do not notice
+branding:
+  icon: shield
+  color: green
+inputs:
+  path:
+    description: Folder that has your pom.xml or build.gradle
+    default: .
+runs:
+  using: composite
+  steps:
+    - run: java "$GITHUB_ACTION_PATH/BreakBoot.java" scan "$SCAN_PATH"
+      shell: bash
+      env:
+        SCAN_PATH: ${{ inputs.path }}

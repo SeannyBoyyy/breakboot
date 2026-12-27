@@ -1,27 +1,81 @@
 # BreakBoot
 
-**A new Spring Boot bug every day. Find it, fix it, share your time.**
+**Delete your `@PreAuthorize`. Would your tests notice?**
 
 ![CI](https://github.com/SeannyBoyyy/breakboot/actions/workflows/ci.yml/badge.svg)
 ![Java](https://img.shields.io/badge/Java-17%2B-orange)
 ![License](https://img.shields.io/badge/License-MIT-blue)
 
-![A round of BreakBoot](docs/demo.gif)
+Tests can all pass while nothing checks your security. BreakBoot removes each security, validation and transaction rule from your Spring Boot app, one at a time, and runs your tests. If they still pass, that rule is **NOT TESTED**.
 
-BreakBoot copies your project, plants one hidden bug and starts a timer.
-A bug is kept only if your tests catch it, and bug types take turns.
+    Found 6 rules. First, your tests as they are...
+    ...
 
-## Quick start
+      NOT TESTED  @Min                 OrderRequest.java:6
+      NOT TESTED  @PreAuthorize        ShopController.java:19
+      caught      @NotBlank            OrderRequest.java:6
+      caught      .hasRole()           SecurityConfig.java:23
+      caught      .authenticated()     SecurityConfig.java:24
+      caught      @Valid               ShopController.java:25
+
+    Your tests miss 2 of 6.
+
+## Try it
 
 You need Java 17+. The first run downloads what it needs.
 
     git clone https://github.com/SeannyBoyyy/breakboot
     cd breakboot
+    java BreakBoot.java scan examples/admin-api
+
+## Scan your own app
+
+It is one file, with nothing to add to your build.
+
+    curl -O https://raw.githubusercontent.com/SeannyBoyyy/breakboot/main/BreakBoot.java
+    java BreakBoot.java scan path/to/your-app
+
+It works on a copy, so your code is never edited. Each rule costs one test run, so a large app takes a while.
+
+## In GitHub Actions
+
+The build fails when a rule has no test.
+
+```yaml
+- uses: actions/setup-java@v5
+  with:
+    distribution: temurin
+    java-version: 17
+- uses: SeannyBoyyy/breakboot@main
+  with:
+    path: .
+```
+
+## What it removes
+
+| Kind | Rules |
+|---|---|
+| Security | `@PreAuthorize`, `@PostAuthorize`, `@Secured`, `@RolesAllowed`, and URL rules such as `hasRole` and `authenticated` (swapped for `permitAll`) |
+| Validation | `@Valid`, `@Validated`, `@NotBlank`, `@Min`, `@Size` and the other Jakarta constraints |
+| Transactions | `@Transactional`, unless it is read-only |
+
+It covers one Maven or Gradle module at a time. `access(...)` rules are not checked.
+
+[PIT](https://pitest.org) changes the code inside methods, not these rules. [Arcmutate](https://www.arcmutate.com) adds annotation checks to PIT and is commercial, with free licences for open source. BreakBoot is free for any code and needs no setup, but does only this job.
+
+## Practice mode: fix a planted bug
+
+![A round of BreakBoot](docs/demo.gif)
+
+BreakBoot can also plant one hidden bug in a copy of a project and time how fast you fix it.
+
     java BreakBoot.java daily
 
 Fix the bug in `demo-broken`, then stop the clock:
 
     java BreakBoot.java check demo-broken
+
+A bug is kept only if your tests catch it, and bug types take turns.
 
 ## Commands
 
@@ -29,18 +83,13 @@ Run each as `java BreakBoot.java <command> <folder>`. `daily` and `stats` need n
 
 | Command | What it does |
 |---|---|
+| `scan` | Lists the rules your tests do not protect |
 | `daily` | Plants today's bug, the same for everyone. Only your first finish counts |
-| `start` | Plants a bug in a copy of the project |
+| `start` | Plants a bug in a copy of the project, going through all of them before any repeats |
 | `check` | Shows failing tests; stops the clock when all pass, with your tests and build file unchanged |
 | `hint` | Shows which file is broken. Your share line says you used it |
 | `giveup` | Shows the fix |
 | `stats` | Shows solved count, best time and daily streak |
-
-## Play on your own project
-
-    java BreakBoot.java start path/to/your-app
-
-It works with Maven and Gradle projects whose tests pass. Your original is never edited. A test run that hangs is stopped.
 
 ## Bugs it can plant
 

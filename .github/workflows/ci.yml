@@ -22,3 +22,23 @@ jobs:
       - run: java BreakBoot.java check demo-broken | tee check.txt && grep -q 'Still broken' check.txt
       - run: cp -r demo/src/. demo-broken/src/
       - run: java BreakBoot.java check demo-broken | tee check.txt && grep -q 'Fixed!' check.txt
+      # the example has two untested rules on purpose, so scan must find exactly those
+      - run: java BreakBoot.java scan examples/admin-api | tee scan.txt || true
+      - run: grep -q 'Your tests miss 2 of 6' scan.txt
+
+  # runs the action the way other projects would
+  action:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: maven
+      - id: scan
+        uses: ./
+        with:
+          path: examples/admin-api
+        continue-on-error: true
+      - run: test '${{ steps.scan.outcome }}' = 'failure'

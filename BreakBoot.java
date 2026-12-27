@@ -46,21 +46,31 @@ public class BreakBoot {
         if (args.length == 2) {
             Path dir = Path.of(args[1]).toAbsolutePath().normalize();
             switch (args[0]) {
+                case "scan" -> { scan(dir); return; }
                 case "start" -> { start(dir, ""); return; }
                 case "check" -> { check(dir); return; }
                 case "giveup" -> { giveUp(dir); return; }
                 case "hint" -> { hint(dir); return; }
             }
         }
-        System.out.println("Usage: java BreakBoot.java start|check|hint|giveup <folder>, or daily|stats");
+        System.out.println("Usage: java BreakBoot.java scan|start|check|hint|giveup <folder>, or daily|stats");
+    }
+
+    static boolean isProject(Path dir) {
+        if ((maven(dir) || Files.exists(dir.resolve("build.gradle")) || Files.exists(dir.resolve("build.gradle.kts")))
+                && Files.isDirectory(dir.resolve("src/main/java"))) return true;
+        System.out.println("Needs a Maven or Gradle project with src/main/java: " + dir);
+        return false;
+    }
+
+    static List<Path> sources(Path dir) throws IOException {
+        try (var files = Files.walk(dir.resolve("src/main/java"))) {
+            return files.filter(f -> f.toString().endsWith(".java")).sorted().toList();
+        }
     }
 
     static void start(Path original, String daily) throws Exception {
-        if ((!maven(original) && !Files.exists(original.resolve("build.gradle"))
-                && !Files.exists(original.resolve("build.gradle.kts"))) || !Files.isDirectory(original.resolve("src/main/java"))) {
-            System.out.println("Needs a Maven or Gradle project with src/main/java: " + original);
-            return;
-        }
+        if (!isProject(original)) return;
         Path broken = original.resolveSibling(original.getFileName() + "-broken");
         for (int n = 2; Files.exists(broken); n++) {
             broken = original.resolveSibling(original.getFileName() + "-broken-" + n);
@@ -76,12 +86,14 @@ public class BreakBoot {
         // a bug may slow the tests down, but an endless loop gets stopped
         long limit = 60 + 3 * (System.currentTimeMillis() - began) / 1000;
         List<Bug> bugs = new ArrayList<>();
-        try (var files = Files.walk(broken.resolve("src/main/java"))) {
-            for (Path file : files.filter(f -> f.toString().endsWith(".java")).sorted().toList()) {
-                bugs.addAll(find(file, Files.readString(file)));
-            }
+        for (Path file : sources(broken)) bugs.addAll(find(file, Files.readString(file)));
+        List<Bug> queue = order(bugs, daily);
+        if (daily.isEmpty()) { // no repeats: bugs you have not had come first
+            List<String> had = scores().stream().filter(score -> score.length > 2).map(score -> score[2]).toList();
+            Path root = broken;
+            queue.sort(Comparator.comparing(bug -> Collections.frequency(had, id(root, bug))));
         }
-        for (Bug bug : order(bugs, daily)) {
+        for (Bug bug : queue) {
             String code = Files.readString(bug.file());
             var time = Files.getLastModifiedTime(bug.file());
             String planted = apply(bug.rule(), code, bug.at());
@@ -209,7 +221,7 @@ public class BreakBoot {
             System.out.println("You already finished this daily, so it does not count again.");
             return;
         }
-        addScore(daily, String.valueOf(seconds));
+        addScore(daily, String.valueOf(seconds), state.getProperty("id", ""));
         String share = (daily.isEmpty() ? "BreakBoot" : "BreakBoot Daily " + daily)
                 + " | " + seconds / 60 + "m " + seconds % 60 + "s"
                 + " | " + (state.getProperty("hint") == null ? "no hint" : "with hint");
@@ -260,8 +272,12 @@ public class BreakBoot {
 
     static final Path SCORES = Path.of("breakboot-scores.csv");
 
-    static void addScore(String daily, String time) throws IOException {
-        Files.writeString(SCORES, daily + "," + time + System.lineSeparator(),
+    static String id(Path project, Bug bug) {
+        return (bug.rule().name() + " " + project.relativize(bug.file()) + ":" + bug.at()).replace(',', ';');
+    }
+
+    static void addScore(String daily, String time, String bug) throws IOException {
+        Files.writeString(SCORES, daily + "," + time + "," + bug + System.lineSeparator(),
                 StandardOpenOption.CREATE, StandardOpenOption.APPEND);
     }
 
@@ -301,7 +317,7 @@ public class BreakBoot {
         if (state.getProperty("done") == null) {
             state.setProperty("done", "true");
             store(dir, state);
-            if (!daily.isEmpty() && !played(daily)) addScore(daily, "gaveup");
+            if (daily.isEmpty() || !played(daily)) addScore(daily, "gaveup", state.getProperty("id", ""));
         }
         String file = state.getProperty("file");
         System.out.println("Bug: " + state.getProperty("bug") + " in " + file);
@@ -348,6 +364,115 @@ public class BreakBoot {
                 .map(l -> l.strip().replaceFirst(" for \\[\\w*MergedContextConfiguration.*", "")) // Spring's config dump
                 .distinct().limit(10).forEach(System.out::println);
         System.out.println("Full log: " + dir.resolve(LOG));
+    }
+
+    // ---- scan: do your tests notice when a Spring protection is deleted? ----
+
+    // annotations that fail silently when they go missing: security, input checks, transactions
+    static final String PROTECTIONS = "PreAuthorize|PostAuthorize|Secured|RolesAllowed|Valid|Validated|Transactional";
+    // only counted in files that use Bean Validation, as other libraries have a @NotNull too
+    static final String CONSTRAINTS = "|NotNull|NotBlank|NotEmpty|Size|Min|Max|DecimalMin|DecimalMax|Digits"
+            + "|Positive|PositiveOrZero|Negative|NegativeOrZero|Email|Pattern|Past|Future|AssertTrue|AssertFalse";
+    // access rules in a SecurityFilterChain
+    static final Pattern URL_RULE = Pattern.compile(
+            "\\.(hasRole|hasAnyRole|hasAuthority|hasAnyAuthority|authenticated|fullyAuthenticated|denyAll)(?=\\s*\\()");
+
+    record Guard(String name, Path file, int from, int to, String without) {}
+
+    static List<Guard> guards(Path file, String code) {
+        String bare = mask(code, true);
+        boolean validation = bare.contains("jakarta.validation") || bare.contains("javax.validation");
+        var annotation = Pattern.compile("@(?:[\\w.]+\\.)?(" + PROTECTIONS + (validation ? CONSTRAINTS : "") + ")\\b");
+        List<Guard> guards = new ArrayList<>();
+        for (var m = annotation.matcher(bare); m.find(); ) {
+            int to = closing(bare, m.end());
+            // a read-only transaction is about speed, so no test is expected to notice it
+            if (code.substring(m.end(), to).matches("(?s).*\\breadOnly\\s*=\\s*true.*")) continue;
+            guards.add(new Guard("@" + m.group(1), file, m.start(), to, ""));
+        }
+        for (var m = URL_RULE.matcher(bare); m.find(); ) {
+            guards.add(new Guard("." + m.group(1) + "()", file, m.start(), closing(bare, m.end()), ".permitAll()"));
+        }
+        return guards;
+    }
+
+    // where the "(...)" after a name ends, or the end of the name if there is none
+    static int closing(String bare, int from) {
+        int i = from;
+        while (i < bare.length() && Character.isWhitespace(bare.charAt(i))) i++;
+        if (i == bare.length() || bare.charAt(i) != '(') return from;
+        for (int depth = 0; i < bare.length(); i++) {
+            if (bare.charAt(i) == '(') depth++;
+            else if (bare.charAt(i) == ')' && --depth == 0) return i + 1;
+        }
+        return from;
+    }
+
+    // takes the rule out, keeping the line count so line numbers stay true
+    static String remove(String code, Guard guard) {
+        return code.substring(0, guard.from()) + guard.without()
+                + code.substring(guard.from(), guard.to()).replaceAll("[^\n]", "") + code.substring(guard.to());
+    }
+
+    static void scan(Path project) throws Exception {
+        if (!isProject(project)) System.exit(1);
+        List<Guard> guards = new ArrayList<>();
+        for (Path file : sources(project)) guards.addAll(guards(file, Files.readString(file)));
+        if (guards.isEmpty()) {
+            System.out.println("Nothing to scan: no security, validation or transaction rules in src/main/java.");
+            return;
+        }
+        Path copy = project.resolveSibling(project.getFileName() + "-scan");
+        for (int n = 2; Files.exists(copy); n++) copy = project.resolveSibling(project.getFileName() + "-scan-" + n);
+        copy(project, copy);
+        System.out.println("Found " + guards.size() + " rules. First, your tests as they are...");
+        long began = System.currentTimeMillis();
+        if (test(copy, 900) != 0) {
+            summary(copy);
+            System.out.println("Tests must pass before a scan. Fix that, delete " + copy + " and try again.");
+            System.exit(1);
+        }
+        long limit = 60 + 3 * (System.currentTimeMillis() - began) / 1000;
+        List<String> report = new ArrayList<>();
+        int missed = 0;
+        for (int i = 0; i < guards.size(); i++) {
+            Guard guard = guards.get(i);
+            Path file = copy.resolve(project.relativize(guard.file()));
+            String code = Files.readString(file);
+            long line = 1 + code.substring(0, guard.from()).chars().filter(c -> c == '\n').count();
+            String where = guard.file().getFileName() + ":" + line;
+            System.out.println("Removing " + (i + 1) + " of " + guards.size() + ": " + guard.name() + " in " + where);
+            Files.writeString(file, remove(code, guard));
+            int result = test(copy, limit);
+            boolean counts = result == 0 || result == HUNG || compiled(copy);
+            Files.writeString(file, code);
+            if (!counts) continue; // the code does not compile without it, so it cannot vanish unnoticed
+            if (result == 0) missed++;
+            report.add(String.format("  %-10s  %-20s %s", result == 0 ? "NOT TESTED" : "caught", guard.name(), where));
+        }
+        delete(copy);
+        String verdict = missed == 0 ? "Your tests noticed all " + report.size() + "."
+                : "Your tests miss " + missed + " of " + report.size() + ".";
+        report.sort(Comparator.comparing(row -> !row.contains("NOT TESTED"))); // gaps first
+        System.out.println();
+        report.forEach(System.out::println);
+        System.out.println();
+        System.out.println(verdict);
+        if (missed > 0) System.out.println("Delete any NOT TESTED rule and every test still passes.");
+        String page = System.getenv("GITHUB_STEP_SUMMARY"); // shows the result on the GitHub Actions run
+        if (page != null) {
+            Files.writeString(Path.of(page), "### BreakBoot: " + verdict + "\n```\n" + String.join("\n", report)
+                    + "\n```\n", StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+        }
+        if (missed > 0) System.exit(1); // lets CI fail the build
+    }
+
+    static void delete(Path dir) {
+        try (var paths = Files.walk(dir)) {
+            for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) Files.delete(path);
+        } catch (IOException e) {
+            System.out.println("Could not delete " + dir + ", please remove it yourself.");
+        }
     }
 
     static boolean compiled(Path dir) throws IOException {
@@ -421,6 +546,7 @@ public class BreakBoot {
         p.setProperty("lines", lines);
         p.setProperty("from", original.toString());
         p.setProperty("limit", String.valueOf(limit));
+        p.setProperty("id", id(dir, bug));
         for (Path file : judges(original)) p.setProperty("keep:" + original.relativize(file), fingerprint(file));
         store(dir, p);
     }
