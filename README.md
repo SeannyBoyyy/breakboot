@@ -11,14 +11,16 @@ Tests can all pass while nothing checks your security. BreakBoot removes each se
     Found 6 rules. First, your tests as they are...
     ...
 
-      NOT TESTED  @Min                 OrderRequest.java:6
       NOT TESTED  @PreAuthorize        ShopController.java:19
-      caught      @NotBlank            OrderRequest.java:6
+      NOT TESTED  @Min                 OrderRequest.java:6
       caught      .hasRole()           SecurityConfig.java:23
       caught      .authenticated()     SecurityConfig.java:24
+      caught      @NotBlank            OrderRequest.java:6
       caught      @Valid               ShopController.java:25
 
     Your tests miss 2 of 6.
+      Security      1 of 3 not tested
+      Validation    1 of 3 not tested
 
 ## Try it
 

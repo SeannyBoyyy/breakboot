@@ -408,6 +408,13 @@ public class BreakBoot {
         return from;
     }
 
+    static final List<String> KINDS = List.of("Security", "Validation", "Transactions");
+
+    static String kind(Guard guard) {
+        if (guard.name().equals("@Transactional")) return "Transactions";
+        return guard.name().matches("@(PreAuthorize|PostAuthorize|Secured|RolesAllowed)|\\..*") ? "Security" : "Validation";
+    }
+
     // takes the rule out, keeping the line count so line numbers stay true
     static String remove(String code, Guard guard) {
         return code.substring(0, guard.from()) + guard.without()
@@ -422,6 +429,7 @@ public class BreakBoot {
             System.out.println("Nothing to scan: no security, validation or transaction rules in src/main/java.");
             return;
         }
+        guards.sort(Comparator.comparingInt(guard -> KINDS.indexOf(kind(guard)))); // security first
         Path copy = project.resolveSibling(project.getFileName() + "-scan");
         for (int n = 2; Files.exists(copy); n++) copy = project.resolveSibling(project.getFileName() + "-scan-" + n);
         copy(project, copy);
@@ -440,6 +448,7 @@ public class BreakBoot {
         }
         List<String> report = new ArrayList<>();
         int missed = 0, judged = 0;
+        Map<String, int[]> totals = new LinkedHashMap<>(); // per kind: not tested, checked
         for (int i = 0; i < guards.size(); i++) {
             Guard guard = guards.get(i);
             Path file = copy.resolve(project.relativize(guard.file()));
@@ -452,7 +461,12 @@ public class BreakBoot {
             String status = result == 0 ? "NOT TESTED" : result == HUNG || testsFailed(copy) ? "caught" : "skipped";
             Files.writeString(file, code);
             if (result == 0) missed++;
-            if (!status.equals("skipped")) judged++;
+            if (!status.equals("skipped")) {
+                judged++;
+                int[] total = totals.computeIfAbsent(kind(guard), k -> new int[2]);
+                total[0] += result == 0 ? 1 : 0;
+                total[1]++;
+            }
             report.add(String.format("  %-10s  %-20s %s", status, guard.name(), where)
                     + (status.equals("skipped") ? "  (build failed before the tests)" : ""));
         }
@@ -465,10 +479,15 @@ public class BreakBoot {
         report.forEach(System.out::println);
         System.out.println();
         System.out.println(verdict);
+        List<String> byKind = new ArrayList<>();
+        totals.forEach((kind, total) -> byKind.add(String.format("  %-13s %d of %d not tested", kind, total[0], total[1])
+                + (kind.equals("Transactions") && total[0] > 0 ? " (tests often cannot see these)" : "")));
+        byKind.forEach(System.out::println);
         if (missed > 0) System.out.println("Delete any NOT TESTED rule and every test still passes.");
         String page = System.getenv("GITHUB_STEP_SUMMARY"); // shows the result on the GitHub Actions run
         if (page != null) {
-            Files.writeString(Path.of(page), "### BreakBoot: " + verdict + "\n```\n" + String.join("\n", report)
+            Files.writeString(Path.of(page), "### BreakBoot: " + verdict + "\n```\n" + String.join("\n", byKind)
+                    + "\n\n" + String.join("\n", report)
                     + "\n```\n", StandardOpenOption.CREATE, StandardOpenOption.APPEND);
         }
         if (missed > 0) System.exit(1); // lets CI fail the build
