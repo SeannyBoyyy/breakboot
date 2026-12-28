@@ -10,7 +10,7 @@ inputs:
 runs:
   using: composite
   steps:
-    - run: java "$GITHUB_ACTION_PATH/BreakBoot.java" scan "$SCAN_PATH"
+    - run: java "$GITHUB_ACTION_PATH/BreakBoot.java" scan "$SCAN_PATH" | tee "$RUNNER_TEMP/breakboot.txt"
       shell: bash
       env:
         SCAN_PATH: ${{ inputs.path }}

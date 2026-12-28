@@ -59,7 +59,9 @@ The build fails when a rule has no test.
 | Validation | `@Valid`, `@Validated`, `@NotBlank`, `@Min`, `@Size` and the other Jakarta constraints |
 | Transactions | `@Transactional`, unless it is read-only |
 
-It covers one Maven or Gradle module at a time. `access(...)` rules are not checked.
+It covers one Maven or Gradle module at a time. `access(...)` rules are not checked. Only tests that `mvn test` or `gradle test` runs count.
+
+**NOT TESTED** means no test noticed. It does not mean your app is open to attack.
 
 [PIT](https://pitest.org) changes the code inside methods, not these rules. [Arcmutate](https://www.arcmutate.com) adds annotation checks to PIT and is commercial, with free licences for open source. BreakBoot is free for any code and needs no setup, but does only this job.
 

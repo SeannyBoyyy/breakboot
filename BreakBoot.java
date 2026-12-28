@@ -101,7 +101,7 @@ public class BreakBoot {
             Files.setLastModifiedTime(bug.file(), time); // no "last edited" giveaway
             int result = test(broken, limit);
             // keep only bugs that the tests catch; a compile error or a hang is no puzzle
-            if (result != 0 && result != HUNG && compiled(broken)) {
+            if (result != 0 && result != HUNG && testsFailed(broken)) {
                 save(broken, original, bug, daily, changedLines(code, planted), limit);
                 Files.deleteIfExists(broken.resolve(LOG));
                 System.out.println("Bug planted. Fix it in " + broken + ". The clock is running.");
@@ -433,8 +433,13 @@ public class BreakBoot {
             System.exit(1);
         }
         long limit = 60 + 3 * (System.currentTimeMillis() - began) / 1000;
+        if (!Files.exists(copy.resolve("target/surefire-reports")) && !Files.exists(copy.resolve("build/test-results"))) {
+            delete(copy);
+            System.out.println("No tests ran, so a scan would mean nothing. Check that your build does not skip them.");
+            System.exit(1);
+        }
         List<String> report = new ArrayList<>();
-        int missed = 0;
+        int missed = 0, judged = 0;
         for (int i = 0; i < guards.size(); i++) {
             Guard guard = guards.get(i);
             Path file = copy.resolve(project.relativize(guard.file()));
@@ -444,16 +449,18 @@ public class BreakBoot {
             System.out.println("Removing " + (i + 1) + " of " + guards.size() + ": " + guard.name() + " in " + where);
             Files.writeString(file, remove(code, guard));
             int result = test(copy, limit);
-            boolean counts = result == 0 || result == HUNG || compiled(copy);
+            String status = result == 0 ? "NOT TESTED" : result == HUNG || testsFailed(copy) ? "caught" : "skipped";
             Files.writeString(file, code);
-            if (!counts) continue; // the code does not compile without it, so it cannot vanish unnoticed
             if (result == 0) missed++;
-            report.add(String.format("  %-10s  %-20s %s", result == 0 ? "NOT TESTED" : "caught", guard.name(), where));
+            if (!status.equals("skipped")) judged++;
+            report.add(String.format("  %-10s  %-20s %s", status, guard.name(), where)
+                    + (status.equals("skipped") ? "  (build failed before the tests)" : ""));
         }
         delete(copy);
-        String verdict = missed == 0 ? "Your tests noticed all " + report.size() + "."
-                : "Your tests miss " + missed + " of " + report.size() + ".";
-        report.sort(Comparator.comparing(row -> !row.contains("NOT TESTED"))); // gaps first
+        String verdict = judged == 0 ? "Nothing could be checked."
+                : missed == 0 ? "Your tests noticed all " + judged + "."
+                : "Your tests miss " + missed + " of " + judged + ".";
+        report.sort(Comparator.comparingInt(row -> row.startsWith("  NOT") ? 0 : row.startsWith("  caught") ? 1 : 2));
         System.out.println();
         report.forEach(System.out::println);
         System.out.println();
@@ -475,9 +482,11 @@ public class BreakBoot {
         }
     }
 
-    static boolean compiled(Path dir) throws IOException {
+    // only failing tests count: a broken build or a style check says nothing about your tests
+    static boolean testsFailed(Path dir) throws IOException {
         String log = new String(Files.readAllBytes(dir.resolve(LOG)));
-        return !log.contains("Compilation failure") && !log.contains("Compilation failed"); // Maven, Gradle
+        return log.contains("for the individual test results") // Maven
+                || log.contains("There were failing tests"); // Gradle
     }
 
     static final int HUNG = Integer.MIN_VALUE;
@@ -491,8 +500,9 @@ public class BreakBoot {
         if (windows) command.addAll(List.of("cmd", "/c"));
         else if (Files.exists(wrapper)) command.add("sh");
         command.addAll(List.of(exe, "clean", "test"));
-        // Maven: quiet, no colour codes. Gradle's -q would hide the failing test names
-        if (maven) command.addAll(List.of("-q", "-B"));
+        // Maven: quiet, no colour codes, no style checks. Gradle's -q would hide the failing test names
+        if (maven) command.addAll(List.of("-q", "-B", "-Dcheckstyle.skip", "-Dspring-javaformat.skip",
+                "-Dspotless.check.skip", "-Dpmd.skip"));
         var builder = new ProcessBuilder(command).directory(dir.toFile())
                 .redirectErrorStream(true).redirectOutput(dir.resolve(LOG).toFile());
         try {

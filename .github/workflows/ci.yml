@@ -41,4 +41,5 @@ jobs:
         with:
           path: examples/admin-api
         continue-on-error: true
-      - run: test '${{ steps.scan.outcome }}' = 'failure'
+      # it must fail for the right reason, not because it crashed
+      - run: test '${{ steps.scan.outcome }}' = 'failure' && grep -q 'Your tests miss 2 of 6' "$RUNNER_TEMP/breakboot.txt"
