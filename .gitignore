@@ -3,3 +3,4 @@ target/
 breakboot-scores.csv
 .DS_Store
 *-scan*/
+.idea/
