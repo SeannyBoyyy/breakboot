@@ -56,10 +56,13 @@ public class BreakBoot {
         System.out.println("Usage: java BreakBoot.java scan|start|check|hint|giveup <folder>, or daily|stats");
     }
 
-    static boolean isProject(Path dir) {
+    static boolean isProject(Path dir) throws IOException {
         if ((maven(dir) || Files.exists(dir.resolve("build.gradle")) || Files.exists(dir.resolve("build.gradle.kts")))
                 && Files.isDirectory(dir.resolve("src/main/java"))) return true;
         System.out.println("Needs a Maven or Gradle project with src/main/java: " + dir);
+        if (pomHas(dir, "<module>")) {
+            System.out.println("Multi-module project? Run mvn install -DskipTests, then pick one module folder.");
+        }
         return false;
     }
 
@@ -391,9 +394,21 @@ public class BreakBoot {
             guards.add(new Guard("@" + m.group(1), file, m.start(), to, ""));
         }
         for (var m = URL_RULE.matcher(bare); m.find(); ) {
+            if (!followsMatcher(bare, m.start())) continue;
             guards.add(new Guard("." + m.group(1) + "()", file, m.start(), closing(bare, m.end()), ".permitAll()"));
         }
         return guards;
+    }
+
+    // an access rule comes after requestMatchers(...) or anyRequest(); user.hasRole(...) is something else
+    static boolean followsMatcher(String bare, int dot) {
+        int i = bare.substring(0, dot).stripTrailing().length() - 1;
+        if (i < 0 || bare.charAt(i) != ')') return false;
+        for (int depth = 0; i > 0; i--) {
+            if (bare.charAt(i) == ')') depth++;
+            else if (bare.charAt(i) == '(' && --depth == 0) break;
+        }
+        return bare.substring(0, i).stripTrailing().matches("(?s).*([Mm]atchers|anyRequest|anyExchange)");
     }
 
     // where the "(...)" after a name ends, or the end of the name if there is none
@@ -441,11 +456,14 @@ public class BreakBoot {
             System.exit(1);
         }
         long limit = 60 + 3 * (System.currentTimeMillis() - began) / 1000;
-        if (!Files.exists(copy.resolve("target/surefire-reports")) && !Files.exists(copy.resolve("build/test-results"))) {
+        if (!Files.exists(copy.resolve("target/surefire-reports")) && !Files.exists(copy.resolve("target/failsafe-reports"))
+                && !Files.exists(copy.resolve("build/test-results"))) {
             delete(copy);
             System.out.println("No tests ran, so a scan would mean nothing. Check that your build does not skip them.");
             System.exit(1);
         }
+        int skipped = skippedTests(copy);
+        String note = skipped == 0 ? "" : "Skipped tests: " + skipped + " (no Docker?). A rule only they check shows NOT TESTED.";
         List<String> report = new ArrayList<>();
         int missed = 0, judged = 0;
         Map<String, int[]> totals = new LinkedHashMap<>(); // per kind: not tested, checked
@@ -484,13 +502,30 @@ public class BreakBoot {
                 + (kind.equals("Transactions") && total[0] > 0 ? " (tests often cannot see these)" : "")));
         byKind.forEach(System.out::println);
         if (missed > 0) System.out.println("Delete any NOT TESTED rule and every test still passes.");
+        if (skipped > 0) System.out.println(note);
         String page = System.getenv("GITHUB_STEP_SUMMARY"); // shows the result on the GitHub Actions run
         if (page != null) {
-            Files.writeString(Path.of(page), "### BreakBoot: " + verdict + "\n```\n" + String.join("\n", byKind)
+            Files.writeString(Path.of(page), "### BreakBoot: " + verdict + "\n" + note + "\n```\n" + String.join("\n", byKind)
                     + "\n\n" + String.join("\n", report)
                     + "\n```\n", StandardOpenOption.CREATE, StandardOpenOption.APPEND);
         }
         if (missed > 0) System.exit(1); // lets CI fail the build
+    }
+
+    // a skipped test notices nothing, so scan says how many there were
+    static int skippedTests(Path dir) throws IOException {
+        var count = Pattern.compile("<testsuite [^>]*skipped=\"(\\d+)\"");
+        int n = 0;
+        for (String reports : List.of("target/surefire-reports", "target/failsafe-reports", "build/test-results")) {
+            if (!Files.isDirectory(dir.resolve(reports))) continue;
+            try (var files = Files.walk(dir.resolve(reports))) {
+                for (Path file : files.filter(f -> f.toString().endsWith(".xml")).toList()) {
+                    var m = count.matcher(new String(Files.readAllBytes(file)));
+                    if (m.find()) n += Integer.parseInt(m.group(1));
+                }
+            }
+        }
+        return n;
     }
 
     static void delete(Path dir) {
@@ -518,7 +553,7 @@ public class BreakBoot {
         List<String> command = new ArrayList<>();
         if (windows) command.addAll(List.of("cmd", "/c"));
         else if (Files.exists(wrapper)) command.add("sh");
-        command.addAll(List.of(exe, "clean", "test"));
+        command.addAll(List.of(exe, "clean", pomHas(dir, "maven-failsafe-plugin") ? "verify" : "test")); // verify runs *IT tests
         // Maven: quiet, no colour codes, no style checks. Gradle's -q would hide the failing test names
         if (maven) command.addAll(List.of("-q", "-B", "-Dcheckstyle.skip", "-Dspring-javaformat.skip",
                 "-Dspotless.check.skip", "-Dpmd.skip"));
@@ -526,11 +561,14 @@ public class BreakBoot {
                 .redirectErrorStream(true).redirectOutput(dir.resolve(LOG).toFile());
         try {
             var process = builder.start();
-            long deadline = System.currentTimeMillis() + limit * 1000;
-            boolean hung = false;
-            int dots = 0;
-            while (!process.waitFor(3, TimeUnit.SECONDS)) {
-                if (System.currentTimeMillis() > deadline) {
+            boolean hung = false, slept = false;
+            int waits = 0;
+            while (true) {
+                long before = System.currentTimeMillis();
+                boolean done = process.waitFor(3, TimeUnit.SECONDS);
+                slept |= System.currentTimeMillis() - before > 20_000; // one 3 s wait only takes this long after sleep
+                if (done) break;
+                if (++waits * 3 > limit) { // counted in waits, so time asleep does not look like a hang
                     hung = true;
                     var children = process.descendants().toList(); // the test JVM is one of these
                     children.forEach(ProcessHandle::destroyForcibly);
@@ -540,9 +578,12 @@ public class BreakBoot {
                 }
                 System.out.print(".");
                 System.out.flush();
-                dots++;
             }
-            if (dots > 0) System.out.println();
+            if (waits > 0) System.out.println();
+            if (slept) { // sleeping alone can make tests fail
+                System.out.println("The computer slept during that run. Running it again...");
+                return test(dir, limit);
+            }
             return hung ? HUNG : process.exitValue();
         } catch (IOException e) {
             System.out.println("Could not run the build tool. Install Maven or Gradle and try again.");
@@ -555,15 +596,29 @@ public class BreakBoot {
         return Files.exists(dir.resolve("pom.xml"));
     }
 
+    static boolean pomHas(Path dir, String text) throws IOException {
+        return maven(dir) && new String(Files.readAllBytes(dir.resolve("pom.xml"))).contains(text);
+    }
+
     static void copy(Path from, Path to) throws IOException {
         try (var paths = Files.walk(from)) {
             for (Path path : paths.toList()) {
                 Path relative = from.relativize(path);
                 if (relative.startsWith("target") || relative.startsWith(".git") || relative.startsWith(".gradle")
                         || (!maven(from) && relative.startsWith("build"))) continue;
-                Files.copy(path, to.resolve(relative), StandardCopyOption.COPY_ATTRIBUTES);
+                if (localLink(path, to.resolve(relative), to)) Files.copy(path, to.resolve(relative), LinkOption.NOFOLLOW_LINKS);
+                else Files.copy(path, to.resolve(relative), StandardCopyOption.COPY_ATTRIBUTES);
             }
         }
+    }
+
+    // node_modules/.bin holds links that break if copied as files; a link is kept only if, from its new place,
+    // it still points inside the copy, so that writing to the copy never reaches the original
+    static boolean localLink(Path path, Path moved, Path copy) throws IOException {
+        if (!Files.isSymbolicLink(path)) return false;
+        Path target = Files.readSymbolicLink(path);
+        return !target.isAbsolute() && moved.toAbsolutePath().resolveSibling(target).normalize()
+                .startsWith(copy.toAbsolutePath().normalize());
     }
 
     static void save(Path dir, Path original, Bug bug, String daily, String lines, long limit) throws IOException {

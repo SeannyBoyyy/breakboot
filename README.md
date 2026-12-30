@@ -61,7 +61,12 @@ The build fails when a rule has no test.
 | Validation | `@Valid`, `@Validated`, `@NotBlank`, `@Min`, `@Size` and the other Jakarta constraints |
 | Transactions | `@Transactional`, unless it is read-only |
 
-It covers one Maven or Gradle module at a time. `access(...)` rules are not checked. Only tests that `mvn test` or `gradle test` runs count.
+Limits:
+
+- It covers one Maven or Gradle module at a time. For a multi-module Maven project, run `mvn install -DskipTests` first.
+- `access(...)` rules are not checked.
+- It runs `mvn test`, or `mvn verify` if your `pom.xml` names the failsafe plugin, so `*IT` tests count. With Gradle, only `gradle test` counts.
+- Rules are removed one at a time. If two guard the same thing (a URL rule and `@PreAuthorize`), both can show NOT TESTED even when a test checks it.
 
 **NOT TESTED** means no test noticed. It does not mean your app is open to attack.
 
