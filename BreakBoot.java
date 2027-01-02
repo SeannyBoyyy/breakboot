@@ -580,11 +580,12 @@ public class BreakBoot {
                 System.out.flush();
             }
             if (waits > 0) System.out.println();
-            if (slept) { // sleeping alone can make tests fail
+            int result = hung ? HUNG : process.exitValue();
+            if (slept && result != 0) { // sleeping can make tests fail, so only a pass is trusted
                 System.out.println("The computer slept during that run. Running it again...");
                 return test(dir, limit);
             }
-            return hung ? HUNG : process.exitValue();
+            return result;
         } catch (IOException e) {
             System.out.println("Could not run the build tool. Install Maven or Gradle and try again.");
             System.exit(1);
