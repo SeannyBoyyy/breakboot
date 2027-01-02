@@ -8,7 +8,7 @@
 
 Tests can all pass while nothing checks your security. BreakBoot removes each security, validation and transaction rule from your Spring Boot app, one at a time, and runs your tests. If they still pass, that rule is **NOT TESTED**.
 
-On [Spring PetClinic REST](https://github.com/spring-petclinic/spring-petclinic-rest), a well-known sample app, you can delete any one of its 37 security rules and every test still passes (commit `04e7c08`, December 2026). Writing a missing test also confirmed a bug: a user with the wrong role got 500 instead of 403 ([pull request](https://github.com/spring-petclinic/spring-petclinic-rest/pull/419)).
+On [Spring PetClinic REST](https://github.com/spring-petclinic/spring-petclinic-rest), a well-known sample app, you can delete any one of its 37 security rules and every test still passes (commit `04e7c08`, December 2026). Its tests run with security turned on, but none expects a 403. Writing a missing test also confirmed a bug: a user with the wrong role got 500 instead of 403 ([pull request](https://github.com/spring-petclinic/spring-petclinic-rest/pull/419)).
 
     Found 6 rules. First, your tests as they are...
     ...
@@ -46,11 +46,12 @@ It works on a copy, so your code is never edited. Each rule costs one test run, 
 The build fails when a rule has no test.
 
 ```yaml
+- uses: actions/checkout@v5
 - uses: actions/setup-java@v5
   with:
     distribution: temurin
     java-version: 17
-- uses: SeannyBoyyy/breakboot@main
+- uses: SeannyBoyyy/breakboot@v1
   with:
     path: .
 ```
